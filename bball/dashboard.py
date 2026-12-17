@@ -74,12 +74,13 @@ h4{font-size:13px;margin:14px 0 4px}.morebody input.ln{width:58px}
 .lghead{display:flex;align-items:center;gap:10px;margin:6px 2px 10px}.lghead b{font-size:17px}
 </style></head><body>
 <header><h1>Basketball predictions</h1><div class="sub" id="gen"></div>
-<nav class="tabs"><button data-t="games" class="on">Games</button><button data-t="acc">Accuracy</button><button data-t="lg">Leagues</button></nav>
+<nav class="tabs"><button data-t="games" class="on">Games</button><button data-t="acc">Accuracy</button><button data-t="lg">Leagues</button><button data-t="best">Best picks</button></nav>
 <div class="dates" id="dates"></div></header>
 <main>
 <section id="games"></section>
 <section id="acc" class="hide"></section>
 <section id="lg" class="hide"></section>
+<section id="best" class="hide"></section>
 </main>
 <script>
 const D = __DATA__;
@@ -121,8 +122,8 @@ function dates(){
     const lab=i===0?"TODAY":i===1?"TMRW":i===-1?"YDAY":wd[d.getDay()];
     return `<button class="dt${k===day?" on":""}${i<0?" past":""}" data-d="${k}"><b>${lab}</b><span>${pad(d.getDate())}.${pad(d.getMonth()+1)}.</span><i>${n} ${i<0?"results":"games"}</i></button>`;
   }).join("")+`<label class="pick"><input type="date" id="pick" value="${day}" min="${days[0][0]}" max="${days[days.length-1][0]}" title="Pick a date"></label>`;
-  el.querySelectorAll(".dt").forEach(b=>b.onclick=()=>{day=b.dataset.d;dates();games();window.scrollTo(0,0)});
-  document.getElementById("pick").onchange=e=>{if(e.target.value){day=e.target.value;dates();games()}};
+  el.querySelectorAll(".dt").forEach(b=>b.onclick=()=>{day=b.dataset.d;dates();games();best();window.scrollTo(0,0)});
+  document.getElementById("pick").onchange=e=>{if(e.target.value){day=e.target.value;dates();games();best()}};
   const on=el.querySelector(".dt.on"); if(on) on.scrollIntoView({inline:"center",block:"nearest"});
 }
 
@@ -384,6 +385,51 @@ function games(){
   };
 }
 
+// ------------------------------------------------------------ best picks
+function gamePicks(g){
+  const out=[], mks=g.halves?["FT","H1","H2"]:MK;
+  for(const mk of mks){
+    const manual=store.get(`ln_${g.id}_${mk}`), book=g.lines[mk];
+    const line=manual!==null?parseFloat(manual):(book?book.line:null);
+    if(line===null||isNaN(line)) continue;
+    const po=pOver(g.means[mk],g.sds[mk],line), over=po>=0.5, p=over?po:1-po;
+    let edge=null, odd=null;
+    if(book&&manual===null&&book.over&&book.under){
+      const io=1/book.over, iu=1/book.under, fo=io/(io+iu);
+      edge=(over?po-fo:(1-po)-(1-fo)); odd=over?book.over:book.under;
+    }
+    out.push({label:`${ML[mk]} ${over?"Over":"Under"} ${line}`,p,edge,odd,src:manual!==null?"your line":"book line"});
+  }
+  out.sort((a,b)=>b.p-a.p);
+  const picks=out.slice(0,2);
+  if(picks.length<2){
+    const wh=g.win_home/100, home=wh>=0.5;
+    picks.push({label:`Winner: ${home?g.home:g.away}`,p:home?wh:1-wh,edge:null,odd:null,src:"no book line"});
+  }
+  return picks.slice(0,2);
+}
+function best(){
+  const el=document.getElementById("best");
+  if(day<todayKey){el.innerHTML=`<div class="sect" style="color:var(--mute)">${dayLabel(day)}</div><div class="empty">Best picks are for today and upcoming days. For past days, open the Games tab to see how each pick did.</div>`;return}
+  const list=D.games.filter(g=>g.day===day&&!g.nodata&&g.means);
+  if(!list.length){el.innerHTML=`<div class="sect" style="color:var(--mute)">${dayLabel(day)}</div><div class="empty">No games predicted for this day.</div>`;return}
+  const rows=list.map(g=>({g,picks:gamePicks(g)})).sort((a,b)=>b.picks[0].p-a.picks[0].p);
+  const nLines=rows.filter(r=>r.picks.some(p=>p.src!=="no book line")).length;
+  let html=`<div class="sect" style="color:var(--mute)">${dayLabel(day)} · best picks</div>
+   <p class="note">The two strongest picks for each game, strongest games first. Picks use the bookmaker's line (or a line you typed). "vs book" is how much higher the model's chance is than the bookmaker's, after removing their margin. ${nLines<list.length?`${list.length-nLines} game(s) have no lines yet, so their pick is the predicted winner; lines usually appear closer to tip-off.`:""}</p><div class="comps">`;
+  for(const {g,picks} of rows){
+    const t=new Date(g.date), m=meta(g.league);
+    html+=`<div class="card" style="margin:0;border-radius:0;border-width:0 0 1px 0">
+     <div class="meta"><span>${flagHtml(m.flag).replace('class="flag"','class="flag" style="display:inline-flex;width:20px;height:14px;vertical-align:middle;margin-right:6px"')}${esc(m.name)}${m.region?" · "+esc(m.region):""}</span><span>${t.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</span></div>
+     <div style="font-weight:600;margin:4px 0 6px">${esc(g.home)} <span class="mute">v</span> ${esc(g.away)}</div>
+     <table class="sm">${picks.map((p,i)=>`<tr><td style="text-align:left">${i+1}. ${esc(p.label)}${p.odd?` <span class="mute">@ ${p.odd}</span>`:""}</td>
+       <td class="${p.p>=.55?"hi":""}">${Math.round(p.p*100)}%</td>
+       <td>${p.edge!==null?`<span class="${p.edge>0?"pos":"neg"}">${p.edge>0?"+":""}${Math.round(p.edge*100)} vs book</span>`:`<span class="mute">${p.src}</span>`}</td></tr>`).join("")}</table>
+    </div>`;
+  }
+  el.innerHTML=html+`</div><p class="note">A high % is the model's view, not a guarantee. Bookmakers know about injuries and team news that the model doesn't, so check the news before relying on a big "vs book" gap.</p>`;
+}
+
 function statBlock(s,title,withOU){
   if(!s) return `<h2>${title}</h2><p class="note">Not enough finished games yet.</p>`;
   let rows=MK.filter(k=>s.markets[k]).map(k=>{const m=s.markets[k];return `<tr><td>${ML[k]}</td><td>${f1(m.mae)}</td><td>${m.bias>0?"+":""}${f1(m.bias)}</td>${withOU?`<td>${m.ou_n?m.ou_hit+"%":"–"}</td><td>${m.ou_n||0}</td>`:""}</tr>`}).join("");
@@ -412,11 +458,12 @@ function lg(){
 
 document.querySelectorAll("nav.tabs button").forEach(b=>b.onclick=()=>{
   document.querySelectorAll("nav.tabs button").forEach(x=>x.classList.toggle("on",x===b));
-  ["games","acc","lg"].forEach(id=>document.getElementById(id).classList.toggle("hide",id!==b.dataset.t));
-  document.getElementById("dates").classList.toggle("hide",b.dataset.t!=="games");
+  ["games","acc","lg","best"].forEach(id=>document.getElementById(id).classList.toggle("hide",id!==b.dataset.t));
+  document.getElementById("dates").classList.toggle("hide",b.dataset.t!=="games"&&b.dataset.t!=="best");
+  if(b.dataset.t==="best") best();
 });
 if(!D.games.some(g=>g.day===todayKey)&&D.games.length) day=D.games[0].day;
-dates();games();acc();lg();
+dates();games();acc();lg();best();
 </script></body></html>"""
 
 
