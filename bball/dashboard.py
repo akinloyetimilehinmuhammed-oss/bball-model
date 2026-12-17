@@ -371,7 +371,7 @@ function games(){
   if(all) all.onclick=()=>{ if(allOpen) codes.forEach(c=>openL.delete(c)); else codes.forEach(c=>openL.add(c)); games(); };
   el.querySelectorAll(".star").forEach(b=>b.onclick=()=>{
     const c=b.dataset.s; favs.has(c)?favs.delete(c):favs.add(c);
-    store.set("favs",JSON.stringify([...favs])); games();
+    store.set("favs",JSON.stringify([...favs])); games(); best();
   });
   el.onchange = e => {
     const inp = e.target;
@@ -408,26 +408,48 @@ function gamePicks(g){
   }
   return picks.slice(0,2);
 }
-function best(){
-  const el=document.getElementById("best");
-  if(day<todayKey){el.innerHTML=`<div class="sect" style="color:var(--mute)">${dayLabel(day)}</div><div class="empty">Best picks are for today and upcoming days. For past days, open the Games tab to see how each pick did.</div>`;return}
-  const list=D.games.filter(g=>g.day===day&&!g.nodata&&g.means);
-  if(!list.length){el.innerHTML=`<div class="sect" style="color:var(--mute)">${dayLabel(day)}</div><div class="empty">No games predicted for this day.</div>`;return}
-  const rows=list.map(g=>({g,picks:gamePicks(g)})).sort((a,b)=>b.picks[0].p-a.picks[0].p);
-  const nLines=rows.filter(r=>r.picks.some(p=>p.src!=="no book line")).length;
-  let html=`<div class="sect" style="color:var(--mute)">${dayLabel(day)} · best picks</div>
-   <p class="note">The two strongest picks for each game, strongest games first. Picks use the bookmaker's line (or a line you typed). "vs book" is how much higher the model's chance is than the bookmaker's, after removing their margin. ${nLines<list.length?`${list.length-nLines} game(s) have no lines yet, so their pick is the predicted winner; lines usually appear closer to tip-off.`:""}</p><div class="comps">`;
-  for(const {g,picks} of rows){
-    const t=new Date(g.date), m=meta(g.league);
-    html+=`<div class="card" style="margin:0;border-radius:0;border-width:0 0 1px 0">
-     <div class="meta"><span>${flagHtml(m.flag).replace('class="flag"','class="flag" style="display:inline-flex;width:20px;height:14px;vertical-align:middle;margin-right:6px"')}${esc(m.name)}${m.region?" · "+esc(m.region):""}</span><span>${t.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</span></div>
+let openB=new Set();
+function pickCard(g,picks){
+  const t=new Date(g.date);
+  return `<div class="card">
+     <div class="meta"><span>${esc(g.league_label)}</span><span>${t.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</span></div>
      <div style="font-weight:600;margin:4px 0 6px">${esc(g.home)} <span class="mute">v</span> ${esc(g.away)}</div>
      <table class="sm">${picks.map((p,i)=>`<tr><td style="text-align:left">${i+1}. ${esc(p.label)}${p.odd?` <span class="mute">@ ${p.odd}</span>`:""}</td>
        <td class="${p.p>=.55?"hi":""}">${Math.round(p.p*100)}%</td>
        <td>${p.edge!==null?`<span class="${p.edge>0?"pos":"neg"}">${p.edge>0?"+":""}${Math.round(p.edge*100)} vs book</span>`:`<span class="mute">${p.src}</span>`}</td></tr>`).join("")}</table>
     </div>`;
-  }
-  el.innerHTML=html+`</div><p class="note">A high % is the model's view, not a guarantee. Bookmakers know about injuries and team news that the model doesn't, so check the news before relying on a big "vs book" gap.</p>`;
+}
+function best(){
+  const el=document.getElementById("best");
+  const y=window.scrollY;
+  if(day<todayKey){el.innerHTML=`<div class="sect" style="color:var(--mute)">${dayLabel(day)}</div><div class="empty">Best picks are for today and upcoming days. For past days, open the Games tab to see how each pick did.</div>`;return}
+  const list=D.games.filter(g=>g.day===day&&!g.nodata&&g.means);
+  if(!list.length){el.innerHTML=`<div class="sect" style="color:var(--mute)">${dayLabel(day)}</div><div class="empty">No games predicted for this day.</div>`;return}
+  const rows=list.map(g=>({g,picks:gamePicks(g)})).sort((a,b)=>b.picks[0].p-a.picks[0].p);
+  const counts={};rows.forEach(r=>counts[r.g.league]=(counts[r.g.league]||0)+1);
+  const codes=Object.keys(counts).sort((a,b)=>(meta(a).region+meta(a).name).localeCompare(meta(b).region+meta(b).name));
+  const fav=codes.filter(c=>favs.has(c)), rest=codes.filter(c=>!favs.has(c));
+  const allOpen=openB.has("ALL");
+  const row=c=>{
+    const m=meta(c),op=openB.has(c),sub=rows.filter(r=>r.g.league===c),top=sub[0].picks[0];
+    return `<div class="comp${op?" open":""}" data-b="${c}">${flagHtml(m.flag)}<div class="cn"><b>${esc(m.name)}</b><small>${esc(m.region)} · top pick ${Math.round(top.p*100)}%</small></div><span class="cc">${sub.length}</span><button class="star${favs.has(c)?" on":""}" data-s="${c}" title="Favourite">${favs.has(c)?"★":"☆"}</button><span class="chev">${op?"▾":"▸"}</span></div>`+
+      (op?`<div class="inl">${sub.map(r=>pickCard(r.g,r.picks)).join("")}</div>`:"");
+  };
+  let html=`<div class="sect" style="color:var(--mute)">${dayLabel(day)} · best picks</div>`;
+  html+=`<div class="comps"><div class="comp${allOpen?" open":""}" data-b="ALL"><span class="flag">☰</span><div class="cn"><b>All games</b><small>${allOpen?"Strongest picks first · tap to close":"Strongest picks first · tap to open"}</small></div><span class="cc">${rows.length}</span><span class="chev">${allOpen?"▾":"▸"}</span></div>${allOpen?`<div class="inl">${rows.map(r=>pickCard(r.g,r.picks)).join("")}</div>`:""}</div>`;
+  if(fav.length) html+=`<div class="sect">Favourite competitions</div><div class="comps">${fav.map(row).join("")}</div>`;
+  html+=`<div class="sect">Competitions [A–Z]</div><div class="comps">${rest.map(row).join("")||'<div class="comp"><span class="mute">All competitions today are in your favourites.</span></div>'}</div>`;
+  html+=`<p class="note">Each game shows its two strongest picks, strongest games first. Picks use the bookmaker's line (or a line you typed on the Games tab). "vs book" is how much higher the model's chance is than the bookmaker's, after removing their margin. Games with no lines yet show the predicted winner until lines appear, usually closer to tip-off. A high % is the model's view, not a guarantee: check team news before relying on a big gap.</p>`;
+  el.innerHTML=html;
+  window.scrollTo(0,y);
+  el.querySelectorAll(".comp[data-b]").forEach(r=>r.onclick=e=>{
+    if(e.target.closest(".star")) return;
+    const c=r.dataset.b; openB.has(c)?openB.delete(c):openB.add(c); best();
+  });
+  el.querySelectorAll(".star").forEach(b=>b.onclick=()=>{
+    const c=b.dataset.s; favs.has(c)?favs.delete(c):favs.add(c);
+    store.set("favs",JSON.stringify([...favs])); best(); games();
+  });
 }
 
 function statBlock(s,title,withOU){
