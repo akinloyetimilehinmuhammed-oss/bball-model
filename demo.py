@@ -98,18 +98,28 @@ def raw_odds(world_games, now):
     for g in world_games:
         if not (now <= g["when"] <= now + timedelta(days=config.DAYS_AHEAD)):
             continue
-        bets = []
-        for mk, name in bet_names.items():
-            centre = round((g["true_total"] * share[mk] + rng.normal(0, 2.0 * share[mk] ** .5)) * 2) / 2
-            centre = np.floor(centre) + 0.5
-            vals = []
-            for off in (-2, 0, 2):
-                L = centre + off
-                po = 1.9 if off == 0 else (1.55 if off < 0 else 2.35)
-                pu = 1.9 if off == 0 else (2.35 if off < 0 else 1.55)
-                vals += [{"value": f"Over {L}", "odd": f"{po:.2f}"}, {"value": f"Under {L}", "odd": f"{pu:.2f}"}]
-            bets.append({"id": len(bets) + 1, "name": name, "values": vals})
-        out.append({"game": {"id": g["id"]}, "bookmakers": [{"id": 8, "name": "Bet365", "bets": bets}]})
+        # each game has its own fixed "news" error; lines get sharper near tip-off
+        grng = np.random.default_rng(g["id"])
+        err = grng.normal(0, 1)
+        days_to = max(0.0, (g["when"] - now).total_seconds() / 86400)
+        sharp = min(1.0, 0.35 + days_to / 5)
+        books = []
+        for bi, bname in enumerate(("Bet365", "Pinnacle", "William Hill")):
+            bets = []
+            for mk, name in bet_names.items():
+                centre = g["true_total"] * share[mk] + err * 5.0 * share[mk] ** .5 * sharp
+                centre += grng.normal(0, 0.4)
+                centre = np.floor(centre) + 0.5
+                vals = []
+                for off in (-2, 0, 2):
+                    L = centre + off
+                    base = 1.9 + (0.04 if bi == 1 else 0) + grng.normal(0, 0.02)
+                    po = base if off == 0 else (1.55 if off < 0 else 2.35)
+                    pu = (3.75 - base) if off == 0 else (2.35 if off < 0 else 1.55)
+                    vals += [{"value": f"Over {L}", "odd": f"{po:.2f}"}, {"value": f"Under {L}", "odd": f"{pu:.2f}"}]
+                bets.append({"id": len(bets) + 1, "name": name, "values": vals})
+            books.append({"id": 8 + bi, "name": bname, "bets": bets})
+        out.append({"game": {"id": g["id"]}, "bookmakers": books})
     return out
 
 
