@@ -32,7 +32,7 @@ def norm_cdf(x):
 
 
 class QuarterModel:
-    def __init__(self, games, as_of, current_season, min_team_games=None):
+    def __init__(self, games, as_of, current_season, min_team_games=None, rest_index=None):
         """games: finished game rows (any seasons). Only games before as_of are used."""
         train = [g for g in games if "hq" in g and g["date"] < as_of]
         # Drop games against teams that hardly appear (e.g. NCAA non-Division I
@@ -101,11 +101,32 @@ class QuarterModel:
         tw = w.sum()
         self.ot_mean = float(sum(wi * g["ot"] for wi, g in zip(w, train)) / tw)
 
+        # Fatigue: how much a team on the second night of a back-to-back scores
+        # (own) and lets in (opp) compared with the model's expectation.
+        self.b2b_own = self.b2b_opp = 0.0
+        if rest_index is not None:
+            so = no = sp = np_ = 0.0
+            for wi, g, h_i, a_i in zip(w, train, hi, ai):
+                hb = is_b2b(rest_index, g["home_id"], g["date"])
+                ab = is_b2b(rest_index, g["away_id"], g["date"])
+                if not (hb or ab):
+                    continue
+                ph, pa = self.quarters(g["home_id"], g["away_id"])
+                rh = sum(g["hq"]) - float(ph.sum())
+                ra = sum(g["aq"]) - float(pa.sum())
+                if hb:
+                    so += wi * rh; no += wi; sp += wi * ra; np_ += wi
+                if ab:
+                    so += wi * ra; no += wi; sp += wi * rh; np_ += wi
+            k = config.B2B_SHRINK
+            self.b2b_own = so / (no + k)
+            self.b2b_opp = sp / (np_ + k)
+
     def knows(self, team_id):
         return self.ok and team_id in self.idx
 
-    def quarters(self, home_id, away_id, neutral=False):
-        """Expected points per quarter: (home[4], away[4])."""
+    def quarters(self, home_id, away_id, neutral=False, hb=False, ab=False):
+        """Expected points per quarter: (home[4], away[4]). hb/ab: team on a back-to-back."""
         h = self.idx.get(home_id)
         a = self.idx.get(away_id)
         ha = self.att[h] if h is not None else 0.0
@@ -113,10 +134,16 @@ class QuarterModel:
         aa = self.att[a] if a is not None else 0.0
         ad = self.dfn[a] if a is not None else 0.0
         edge = 0.0 if neutral else self.home_edge
-        return self.avg + edge + ha + ad, self.avg + aa + hd
+        hq = self.avg + edge + ha + ad
+        aq = self.avg + aa + hd
+        if hb or ab:
+            share = self.avg / self.avg.sum() if self.avg.sum() else np.full(4, 0.25)
+            hq = hq + share * (self.b2b_own * hb + self.b2b_opp * ab)
+            aq = aq + share * (self.b2b_own * ab + self.b2b_opp * hb)
+        return hq, aq
 
-    def market_means(self, home_id, away_id):
-        hq, aq = self.quarters(home_id, away_id)
+    def market_means(self, home_id, away_id, hb=False, ab=False):
+        hq, aq = self.quarters(home_id, away_id, hb=hb, ab=ab)
         q = hq + aq
         return {
             "Q1": q[0], "Q2": q[1], "Q3": q[2], "Q4": q[3],
@@ -128,6 +155,29 @@ class QuarterModel:
 
 
 # ---------------------------------------------------------------- H2H
+
+def build_rest_index(all_games):
+    """team id -> sorted dates of all its games (any competition, played or not)."""
+    idx = {}
+    for g in all_games:
+        idx.setdefault(g["home_id"], []).append(g["date"])
+        idx.setdefault(g["away_id"], []).append(g["date"])
+    for v in idx.values():
+        v.sort()
+    return idx
+
+
+def is_b2b(rest_index, team_id, when):
+    """True if the team also played within the previous ~36 hours."""
+    if not rest_index:
+        return False
+    import bisect
+    dates = rest_index.get(team_id) or []
+    i = bisect.bisect_left(dates, when - timedelta(hours=2))
+    if i == 0:
+        return False
+    return (when - dates[i - 1]) <= timedelta(hours=36)
+
 
 def build_h2h_index(all_games):
     """Pair of team ids -> their finished meetings, newest first (all competitions)."""
@@ -165,8 +215,8 @@ def h2h_adjustment(model, meetings, home_id):
     return k * float(np.mean(res_t)), k * float(np.mean(res_m)), n
 
 
-def adjusted_means(model, home_id, away_id, meetings):
-    mm = model.market_means(home_id, away_id)
+def adjusted_means(model, home_id, away_id, meetings, hb=False, ab=False):
+    mm = model.market_means(home_id, away_id, hb=hb, ab=ab)
     t_adj, m_adj, n = h2h_adjustment(model, meetings, home_id)
     if n:
         reg = sum(mm[q] for q in ("Q1", "Q2", "Q3", "Q4"))
@@ -184,7 +234,8 @@ def adjusted_means(model, home_id, away_id, meetings):
 
 # ---------------------------------------------------------------- backtest
 
-def backtest(games, h2h_index, current_season, step_days=7, min_games=40, min_team_games=None):
+def backtest(games, h2h_index, current_season, step_days=7, min_games=40, min_team_games=None,
+             rest_index=None):
     """Walk-forward test over the current season.
 
     Returns a list of records {game, means} predicted with only prior data.
@@ -205,12 +256,15 @@ def backtest(games, h2h_index, current_season, step_days=7, min_games=40, min_te
         t2 = t + timedelta(days=step_days)
         window = [g for g in cur if t <= g["date"] < t2]
         if window:
-            m = QuarterModel(fin, t, current_season, min_team_games)
+            m = QuarterModel(fin, t, current_season, min_team_games, rest_index)
             if m.ok:
                 for g in window:
                     if m.knows(g["home_id"]) and m.knows(g["away_id"]):
                         meet = h2h_games(h2h_index, g["home_id"], g["away_id"], g["date"])
-                        out.append({"game": g, "means": adjusted_means(m, g["home_id"], g["away_id"], meet)})
+                        out.append({"game": g, "means": adjusted_means(
+                            m, g["home_id"], g["away_id"], meet,
+                            is_b2b(rest_index, g["home_id"], g["date"]),
+                            is_b2b(rest_index, g["away_id"], g["date"]))})
         t = t2
     return out
 

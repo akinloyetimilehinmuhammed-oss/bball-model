@@ -85,7 +85,10 @@ QUARTER_RIDGE = 40.0      # much stronger shrink on a team's quarter-specific qu
 MIN_TEAM_GAMES = 6       # ignore games vs teams seen fewer times than this
 # College: Division I teams play ~30 games a season, small-college visitors only a few
 MIN_TEAM_GAMES_BY_LEAGUE = {"NCAA": 20, "NCAAW": 20}
-H2H_SHRINK = 8.0          # H2H adjustment weight = n / (n + H2H_SHRINK)
+H2H_SHRINK = 8.0
+# (H2H_SHRINK: H2H adjustment weight = n / (n + H2H_SHRINK))
+B2B_SHRINK = 40.0
+# back-to-back effect above is pulled toward 0 until there is enough evidence
 H2H_MAX_GAMES = 10
 
 # Odds: preferred bookmaker name (case-insensitive substring); falls back to any.
@@ -132,3 +135,11 @@ YOUTH_WORDS = ["u14", "u15", "u16", "u17", "u18", "u19", "u20", "u21", "u22", "u
                "youth", "junior", "espoirs", "next gen", "academy"]
 CUP_WORDS = ["cup", "copa", "coupe", "coppa", "pokal", "kupa", "kup", "taça", "taca",
              "cupa", "trophy", "beker", "puchar"]
+
+# ---- betting tools
+BLEND_WEIGHT = 0.4        # trust in the model vs the bookmaker line (1 = model only)
+BLEND_MIN_RECORDS = 100   # real results needed per market before the weight is learned
+MIN_EV = 0.03             # a pick counts as "value" when expected profit is at least 3%
+PROVEN_MIN_BETS = 100     # bets needed before a market/league can be marked "proven"
+LINE_MOVE_ALERT = {"FT": 3.0, "H1": 2.0, "H2": 2.0, "Q": 1.5}   # points
+BETS_PER_GAME = 2         # value picks per game counted in the profit record (same as Best picks)

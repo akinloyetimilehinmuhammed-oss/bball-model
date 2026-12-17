@@ -38,6 +38,9 @@ input.ln.book{border-color:var(--acc)}
 .odds{display:block;font-size:10px;color:var(--mute)}
 .hi{color:var(--good);font-weight:700}.edge{font-size:10px;display:block}
 .pos{color:var(--good)}.neg{color:var(--bad)}
+.alert{background:#fff4dc;border:1px solid #e0a63a;color:#7a4b00;border-radius:8px;padding:6px 8px;font-size:12px;margin:6px 0}
+.badge{display:inline-block;font-size:10px;padding:1px 5px;border-radius:6px;background:#e3f5ea;color:#1d7a46;margin-left:4px;font-weight:600}
+.mv{font-size:10px;display:block}.mv.big{color:#b7791f;font-weight:700}
 details{margin-top:8px}summary{cursor:pointer;font-size:13px;color:var(--acc);font-weight:600}
 .sm{font-size:12px}.sm td,.sm th{font-size:12px;padding:3px}
 .mute{color:var(--mute)}.note{font-size:12px;color:var(--mute);margin:6px 2px}
@@ -133,9 +136,24 @@ function dayLabel(k){
   return k===todayKey?"Today · "+s:s;
 }
 
+const MINEV=(D.settings||{}).min_ev||0.03;
+function fairOver(book){
+  if(book.fair!=null) return book.fair;
+  const io=1/book.over, iu=1/book.under; return io/(io+iu);
+}
+function proven(league,mk){
+  const P=(D.accuracy||{}).profit; if(!P) return false;
+  return !!(((P.by_market||{})[mk]||{}).proven || ((P.by_league||{})[league]||{}).proven);
+}
+function moveTxt(book){
+  if(!book||book.move==null||book.move===0) return "";
+  return `<span class="mv${book.alert?" big":""}">${book.alert?"⚠️ ":""}${book.move>0?"↑":"↓"}${Math.abs(book.move)} since ${book.open}</span>`;
+}
 function mkRow(g,mk){
-  const mean=g.means[mk], sd=g.sds[mk], book=g.lines[mk];
+  const book=g.lines[mk];
   const key=`ln_${g.id}_${mk}`, manual=store.get(key);
+  // your own line uses the pure model; a bookmaker line uses the model blended with the market
+  const mean=(manual!==null&&g.raw&&g.raw[mk]!=null)?g.raw[mk]:g.means[mk], sd=g.sds[mk];
   const line = manual!==null ? parseFloat(manual) : (book?book.line:null);
   let o="–",u="–",edge="";
   if(line!=null && !isNaN(line)){
@@ -143,15 +161,13 @@ function mkRow(g,mk){
     o=`<span class="${po>=.55?"hi":""}">${Math.round(po*100)}%</span>`;
     u=`<span class="${pu>=.55?"hi":""}">${Math.round(pu*100)}%</span>`;
     if(book && manual===null && book.over && book.under){
-      const io=1/book.over, iu=1/book.under, fo=io/(io+iu);
-      const e=Math.round((po-fo)*100);
-      const cls=e>0?"pos":e<0?"neg":"";
-      o+=`<span class="edge ${cls}">${e>0?"+":""}${e} vs book</span>`;
-      u+=`<span class="edge ${-e>0?"pos":-e<0?"neg":""}">${-e>0?"+":""}${-e} vs book</span>`;
+      const evo=po*book.over-1, evu=pu*book.under-1;
+      const tag=ev=>`<span class="edge ${ev>=MINEV?"pos":ev<0?"neg":""}">EV ${ev>0?"+":""}${Math.round(ev*100)}%${ev>=MINEV?" ✓":""}</span>`;
+      o+=tag(evo); u+=tag(evu);
     }
   }
   const val = manual!==null?manual:(book?book.line:"");
-  const odds = book && manual===null ? `<span class="odds">${book.over}/${book.under}</span>`:(manual!==null?`<span class="odds">your line</span>`:"");
+  const odds = book && manual===null ? `<span class="odds" title="Best over: ${esc(book.book_over||book.book||"")} · best under: ${esc(book.book_under||book.book||"")}">${book.over}/${book.under}${book.nbooks>1?` · ${book.nbooks} books`:""}</span>${moveTxt(book)}`:(manual!==null?`<span class="odds">your line</span>`:"");
   return `<tr><td>${ML[mk]}</td><td>${f1(mean)}</td><td><input class="ln${book&&manual===null?" book":""}" inputmode="decimal" data-k="${key}" data-g="${g.id}" value="${val}" placeholder="${(Math.round(mean*2)/2).toFixed(1)}">${odds}</td><td>${o}</td><td>${u}</td></tr>`;
 }
 
@@ -252,6 +268,16 @@ document.addEventListener("toggle",e=>{
   else openMore.delete(id);
 },true);
 
+function b2bTxt(g){
+  const b=g.b2b||{}; const t=[]; if(b.home) t.push(g.home); if(b.away) t.push(g.away);
+  return t.length?` · <b>${t.map(esc).join(" & ")} played yesterday</b>`:"";
+}
+function alertHtml(g){
+  if(!g.alerts||!g.alerts.length) return "";
+  const order=["FT","H1","H2","Q1","Q2","Q3","Q4"], al=[...g.alerts].sort((a,b)=>order.indexOf(a.mk)-order.indexOf(b.mk));
+  const shown=al.slice(0,2).map(a=>`${ML[a.mk]} ${a.from} → ${a.to}`).join(", ")+(al.length>2?` +${al.length-2} more`:"");
+  return `<div class="alert">⚠️ Line moved: ${shown}. Likely team news. Check before betting.</div>`;
+}
 function card(g){
   const t=new Date(g.date);
   if(g.nodata) return `<div class="card"><div class="meta"><span>${esc(g.league_label)}</span><span>${t.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</span></div>
@@ -269,7 +295,8 @@ function card(g){
     <div class="tr ${wh>=50?"fav":""}"><span class="tn">${esc(g.home)}</span><span class="ts">${f1(m.home)}</span><span class="tp">${Math.round(wh)}%</span></div>
     <div class="tr ${wa>50?"fav":""}"><span class="tn">${esc(g.away)}</span><span class="ts">${f1(m.away)}</span><span class="tp">${Math.round(wa)}%</span></div>
    </div>
-   <div class="spread">Spread: ${esc(fav)} −${f1(Math.abs(m.margin))} · Total ${f1(m.FT)}${g.h2h_adj_n?` · adjusted for ${g.h2h_adj_n} H2H`:""}${g.known?"":" · <b>new team, low confidence</b>"}</div>
+   <div class="spread">Spread: ${esc(fav)} −${f1(Math.abs(m.margin))} · Total ${f1(m.FT)}${g.h2h_adj_n?` · adjusted for ${g.h2h_adj_n} H2H`:""}${g.known?"":" · <b>new team, low confidence</b>"}${b2bTxt(g)}</div>
+   ${alertHtml(g)}
    <table><tr><th>Market</th><th>Model</th><th>Line</th><th>Over</th><th>Under</th></tr>${(g.halves?["FT","H1","H2"]:MK).map(k=>mkRow(g,k)).join("")}</table>${g.halves?`<p class="note">This league plays two halves, so there are no quarter markets.</p>`:""}
    ${g.sim?`<details class="more" data-g="${g.id}" ${openMore.has(String(g.id))?"open":""}><summary>More markets: team points, period winners, handicaps, HT/FT, margins, overtime…</summary><div class="morebody">${openMore.has(String(g.id))?moreHtml(g):""}</div></details>`:""}
    <details><summary>Head-to-head (${g.h2h.length})</summary><p class="note">${h2hAvg}</p><table class="sm"><tr><th>Date</th><th style="text-align:left">Result</th><th>Tot</th><th>1H</th><th>2H</th></tr>${h2hRows}</table></details>
@@ -309,6 +336,7 @@ function pastCard(p){
     <tr><td style="text-align:left;font-weight:600">${esc(p.away)}</td><td>${f1(pm.away)}</td><td><b>${a.as}</b></td></tr></table>
    <div class="spread">Winner: ${ok?'<span class="w">✓ called correctly</span>':'<span class="l">✗ missed</span>'} · predicted ${esc(predH?p.home:p.away)}</div>
    <table class="sm"><tr><th>Market</th><th>Pred</th><th>Actual</th><th>Book line / pick</th><th>Result</th></tr>${rows}</table>
+   ${p.bets&&p.bets.length?`<div class="note"><b>Value picks:</b> ${p.bets.map(b=>`${ML[b.mk]} ${b.side==="over"?"Over":"Under"} ${b.line} @ ${b.odd} → <span class="${b.pl>0?"w":b.pl<0?"l":"mute"}">${b.pl>0?"+":""}${b.pl.toFixed(2)}u</span>${b.clv!=null?` <span class="mute">(CLV ${b.clv>0?"+":""}${b.clv}%)</span>`:""}`).join(" · ")}</div>`:""}
   </div>`;
 }
 function daySummary(list){
@@ -320,7 +348,8 @@ function daySummary(list){
   for(const p of list) for(const mk of MK){const pk=pastPick(p,mk);if(pk&&pk.res!=="push"){ouN++;if(pk.res==="win")ouW++}}
   return `<div class="kpis"><div class="kpi"><b>${Math.round(100*w/n)}%</b><span>winners right (${w}/${n})</span></div>
    <div class="kpi"><b>${f1(miss)}</b><span>avg total miss (pts)</span></div>
-   <div class="kpi"><b>${ouN?Math.round(100*ouW/ouN)+"%":"–"}</b><span>${ouN?`O/U vs book (${ouW}/${ouN})`:"O/U vs book: no lines yet"}</span></div></div>
+   <div class="kpi"><b>${ouN?Math.round(100*ouW/ouN)+"%":"–"}</b><span>${ouN?`O/U vs book (${ouW}/${ouN})`:"O/U vs book: no lines yet"}</span></div>
+   ${(()=>{const bs=list.flatMap(p=>p.bets||[]);if(!bs.length)return"";const pl=bs.reduce((t,b)=>t+b.pl,0);return `<div class="kpi"><b class="${pl>0?"pos":pl<0?"neg":""}">${pl>0?"+":""}${pl.toFixed(2)}u</b><span>value picks P/L (${bs.length} bets, £1 each)</span></div>`})()}</div>
    <p class="note">${Math.round(100*within/n)}% of full-game totals landed within 10 points of the prediction. "Live" games were predicted before tip-off by your daily run. "Replayed" games are from before you started; the model was rerun using only results available before each game (no bookmaker lines saved for those).</p>`;
 }
 function pastView(el){
@@ -378,10 +407,13 @@ function games(){
     if (!inp.classList || !inp.classList.contains("ln")) return;
     store.set(inp.dataset.k, inp.value.trim());
     const g = D.games.find(x => String(x.id) === inp.dataset.g);
-    const wrap = el.querySelector(`[data-card="${g.id}"]`);
-    const open = [...wrap.querySelectorAll("details")].map(d => d.open);
-    wrap.innerHTML = card(g);
-    wrap.querySelectorAll("details").forEach((d, i) => d.open = open[i]);
+    setTimeout(() => {
+      const wrap = el.querySelector(`[data-card="${g.id}"]`);
+      if (!wrap) return;
+      const open = [...wrap.querySelectorAll("details")].map(d => d.open);
+      wrap.innerHTML = card(g);
+      wrap.querySelectorAll("details").forEach((d, i) => d.open = open[i]);
+    }, 0);
   };
 }
 
@@ -392,31 +424,40 @@ function gamePicks(g){
     const manual=store.get(`ln_${g.id}_${mk}`), book=g.lines[mk];
     const line=manual!==null?parseFloat(manual):(book?book.line:null);
     if(line===null||isNaN(line)) continue;
-    const po=pOver(g.means[mk],g.sds[mk],line), over=po>=0.5, p=over?po:1-po;
-    let edge=null, odd=null;
+    const mean=(manual!==null&&g.raw&&g.raw[mk]!=null)?g.raw[mk]:g.means[mk];
+    const po=pOver(mean,g.sds[mk],line);
+    let over=po>=0.5, ev=null, odd=null, bk="", edge=null;
     if(book&&manual===null&&book.over&&book.under){
-      const io=1/book.over, iu=1/book.under, fo=io/(io+iu);
-      edge=(over?po-fo:(1-po)-(1-fo)); odd=over?book.over:book.under;
+      const evo=po*book.over-1, evu=(1-po)*book.under-1;
+      over=evo>=evu; ev=over?evo:evu; odd=over?book.over:book.under;
+      bk=(over?book.book_over:book.book_under)||book.book||"";
+      const fo=fairOver(book); edge=over?po-fo:(1-po)-(1-fo);
     }
-    out.push({label:`${ML[mk]} ${over?"Over":"Under"} ${line}`,p,edge,odd,src:manual!==null?"your line":"book line"});
+    const p=over?po:1-po;
+    out.push({mk,label:`${ML[mk]} ${over?"Over":"Under"} ${line}`,p,ev,odd,bk,edge,
+              value:ev!==null&&ev>=MINEV,alert:!!(book&&book.alert),proven:proven(g.league,mk),
+              src:manual!==null?"your line":"book line"});
   }
-  out.sort((a,b)=>b.p-a.p);
+  // value picks first (highest expected profit), then the strongest of the rest
+  out.sort((a,b)=>(b.value-a.value)||((b.ev??-9)-(a.ev??-9))||(b.p-a.p));
   const picks=out.slice(0,2);
   if(picks.length<2){
     const wh=g.win_home/100, home=wh>=0.5;
-    picks.push({label:`Winner: ${home?g.home:g.away}`,p:home?wh:1-wh,edge:null,odd:null,src:"no book line"});
+    picks.push({label:`Winner: ${home?g.home:g.away}`,p:home?wh:1-wh,ev:null,edge:null,odd:null,value:false,src:"no odds for winner"});
   }
   return picks.slice(0,2);
 }
+function pickScore(picks){const p=picks[0];return (p.value?10:0)+(p.ev??0)+p.p/100}
 let openB=new Set();
 function pickCard(g,picks){
   const t=new Date(g.date);
   return `<div class="card">
      <div class="meta"><span>${esc(g.league_label)}</span><span>${t.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</span></div>
      <div style="font-weight:600;margin:4px 0 6px">${esc(g.home)} <span class="mute">v</span> ${esc(g.away)}</div>
-     <table class="sm">${picks.map((p,i)=>`<tr><td style="text-align:left">${i+1}. ${esc(p.label)}${p.odd?` <span class="mute">@ ${p.odd}</span>`:""}</td>
+     ${alertHtml(g)}
+     <table class="sm">${picks.map((p,i)=>`<tr><td style="text-align:left">${i+1}. ${esc(p.label)}${p.odd?` <span class="mute">@ ${p.odd}${p.bk?" "+esc(p.bk):""}</span>`:""}${p.value?'<span class="badge">VALUE</span>':""}${p.proven?'<span class="badge">PROVEN</span>':""}${p.alert?" ⚠️":""}</td>
        <td class="${p.p>=.55?"hi":""}">${Math.round(p.p*100)}%</td>
-       <td>${p.edge!==null?`<span class="${p.edge>0?"pos":"neg"}">${p.edge>0?"+":""}${Math.round(p.edge*100)} vs book</span>`:`<span class="mute">${p.src}</span>`}</td></tr>`).join("")}</table>
+       <td>${p.ev!==null?`<span class="${p.ev>=MINEV?"pos":p.ev<0?"neg":""}">EV ${p.ev>0?"+":""}${Math.round(p.ev*100)}%</span>`:`<span class="mute">${p.src}</span>`}</td></tr>`).join("")}</table>
     </div>`;
 }
 function best(){
@@ -425,21 +466,23 @@ function best(){
   if(day<todayKey){el.innerHTML=`<div class="sect" style="color:var(--mute)">${dayLabel(day)}</div><div class="empty">Best picks are for today and upcoming days. For past days, open the Games tab to see how each pick did.</div>`;return}
   const list=D.games.filter(g=>g.day===day&&!g.nodata&&g.means);
   if(!list.length){el.innerHTML=`<div class="sect" style="color:var(--mute)">${dayLabel(day)}</div><div class="empty">No games predicted for this day.</div>`;return}
-  const rows=list.map(g=>({g,picks:gamePicks(g)})).sort((a,b)=>b.picks[0].p-a.picks[0].p);
+  const rows=list.map(g=>({g,picks:gamePicks(g)})).sort((a,b)=>pickScore(b.picks)-pickScore(a.picks));
+  const nValue=rows.reduce((t,r)=>t+r.picks.filter(p=>p.value).length,0);
   const counts={};rows.forEach(r=>counts[r.g.league]=(counts[r.g.league]||0)+1);
   const codes=Object.keys(counts).sort((a,b)=>(meta(a).region+meta(a).name).localeCompare(meta(b).region+meta(b).name));
   const fav=codes.filter(c=>favs.has(c)), rest=codes.filter(c=>!favs.has(c));
   const allOpen=openB.has("ALL");
   const row=c=>{
     const m=meta(c),op=openB.has(c),sub=rows.filter(r=>r.g.league===c),top=sub[0].picks[0];
-    return `<div class="comp${op?" open":""}" data-b="${c}">${flagHtml(m.flag)}<div class="cn"><b>${esc(m.name)}</b><small>${esc(m.region)} · top pick ${Math.round(top.p*100)}%</small></div><span class="cc">${sub.length}</span><button class="star${favs.has(c)?" on":""}" data-s="${c}" title="Favourite">${favs.has(c)?"★":"☆"}</button><span class="chev">${op?"▾":"▸"}</span></div>`+
+    const nv=sub.reduce((t,r)=>t+r.picks.filter(p=>p.value).length,0);
+    return `<div class="comp${op?" open":""}" data-b="${c}">${flagHtml(m.flag)}<div class="cn"><b>${esc(m.name)}</b><small>${esc(m.region)} · ${nv?nv+" value pick"+(nv>1?"s":""):"top pick "+Math.round(top.p*100)+"%"}</small></div><span class="cc">${sub.length}</span><button class="star${favs.has(c)?" on":""}" data-s="${c}" title="Favourite">${favs.has(c)?"★":"☆"}</button><span class="chev">${op?"▾":"▸"}</span></div>`+
       (op?`<div class="inl">${sub.map(r=>pickCard(r.g,r.picks)).join("")}</div>`:"");
   };
   let html=`<div class="sect" style="color:var(--mute)">${dayLabel(day)} · best picks</div>`;
-  html+=`<div class="comps"><div class="comp${allOpen?" open":""}" data-b="ALL"><span class="flag">☰</span><div class="cn"><b>All games</b><small>${allOpen?"Strongest picks first · tap to close":"Strongest picks first · tap to open"}</small></div><span class="cc">${rows.length}</span><span class="chev">${allOpen?"▾":"▸"}</span></div>${allOpen?`<div class="inl">${rows.map(r=>pickCard(r.g,r.picks)).join("")}</div>`:""}</div>`;
+  html+=`<div class="comps"><div class="comp${allOpen?" open":""}" data-b="ALL"><span class="flag">☰</span><div class="cn"><b>All games</b><small>${nValue} value picks · best first · tap to ${allOpen?"close":"open"}</small></div><span class="cc">${rows.length}</span><span class="chev">${allOpen?"▾":"▸"}</span></div>${allOpen?`<div class="inl">${rows.map(r=>pickCard(r.g,r.picks)).join("")}</div>`:""}</div>`;
   if(fav.length) html+=`<div class="sect">Favourite competitions</div><div class="comps">${fav.map(row).join("")}</div>`;
   html+=`<div class="sect">Competitions [A–Z]</div><div class="comps">${rest.map(row).join("")||'<div class="comp"><span class="mute">All competitions today are in your favourites.</span></div>'}</div>`;
-  html+=`<p class="note">Each game shows its two strongest picks, strongest games first. Picks use the bookmaker's line (or a line you typed on the Games tab). "vs book" is how much higher the model's chance is than the bookmaker's, after removing their margin. Games with no lines yet show the predicted winner until lines appear, usually closer to tip-off. A high % is the model's view, not a guarantee: check team news before relying on a big gap.</p>`;
+  html+=`<p class="note">Each game shows its two best picks. Picks are ranked by <b>EV</b> (expected profit per £1 staked at the best price across bookmakers; the bookmaker name is shown). <span class="badge">VALUE</span> means EV is at least ${Math.round(MINEV*100)}%. <span class="badge">PROVEN</span> appears only once that market or league has made a profit over ${(D.settings||{}).proven_n||100}+ tracked picks. ⚠️ means the line has moved a lot, usually team news the model can't see. Games with no lines yet show the predicted winner. These are the model's estimates, not guarantees.</p>`;
   el.innerHTML=html;
   window.scrollTo(0,y);
   el.querySelectorAll(".comp[data-b]").forEach(r=>r.onclick=e=>{
@@ -459,9 +502,38 @@ function statBlock(s,title,withOU){
   <div class="card"><table><tr><th>Market</th><th>Avg miss</th><th>Bias</th>${withOU?"<th>O/U right</th><th>n</th>":""}</tr>${rows}</table></div>`;
 }
 
+function profitRow(name,r){
+  return `<tr><td style="text-align:left">${name}${r.proven?'<span class="badge">PROVEN</span>':""}</td><td>${r.n}</td><td>${r.hit}%</td><td class="${r.pl>0?"pos":r.pl<0?"neg":""}">${r.pl>0?"+":""}${r.pl}u</td><td class="${r.roi>0?"pos":r.roi<0?"neg":""}">${r.roi>0?"+":""}${r.roi}%</td><td>${r.clv==null?"–":(r.clv>0?"+":"")+r.clv+"%"}</td></tr>`;
+}
+function calibTable(rows,title,what){
+  if(!rows||!rows.length) return `<h2>${title}</h2><p class="note">Not enough results yet.</p>`;
+  return `<h2>${title}</h2><div class="card"><table class="sm"><tr><th>Model chance</th><th>Games</th><th>Average said</th><th>Actually ${what}</th></tr>${rows.map(r=>{const d=r.hit-r.pred;return `<tr><td>${r.bin}</td><td>${r.n}</td><td>${r.pred}%</td><td class="${Math.abs(d)<=3||r.n<30?"":(d>0?"pos":"neg")}">${r.hit}%</td></tr>`}).join("")}</table></div>`;
+}
+function profitBlock(A){
+  const P=A.profit||{}, all=P.all;
+  let h=`<h2>Value picks: profit record</h2>`;
+  if(!all){
+    h+=`<p class="note">No value picks have finished yet. Each time a game shows a VALUE pick, the run "takes" it at that line and best price (£1 stake, at most 2 per game) and settles it after the game. Results build up from your runs.</p>`;
+  } else {
+    h+=`<div class="kpis"><div class="kpi"><b class="${all.pl>0?"pos":"neg"}">${all.pl>0?"+":""}${all.pl}u</b><span>profit (${all.n} bets)</span></div>
+      <div class="kpi"><b class="${all.roi>0?"pos":"neg"}">${all.roi>0?"+":""}${all.roi}%</b><span>return per bet (ROI)</span></div>
+      <div class="kpi"><b>${all.clv==null?"–":(all.clv>0?"+":"")+all.clv+"%"}</b><span>beat closing line${all.clv_beat!=null?` (${all.clv_beat}% of bets)`:""}</span></div></div>
+     <div class="card"><table class="sm"><tr><th style="text-align:left">Market</th><th>Bets</th><th>Won</th><th>P/L</th><th>ROI</th><th>CLV</th></tr>${MK.filter(k=>(P.by_market||{})[k]).map(k=>profitRow(ML[k],P.by_market[k])).join("")}</table></div>`;
+    const lg=Object.entries(P.by_league||{}).sort((a,b)=>b[1].n-a[1].n).slice(0,25);
+    if(lg.length) h+=`<details><summary>By competition (${Object.keys(P.by_league).length})</summary><div class="card"><table class="sm"><tr><th style="text-align:left">Competition</th><th>Bets</th><th>Won</th><th>P/L</th><th>ROI</th><th>CLV</th></tr>${lg.map(([c,r])=>profitRow(esc(meta(c).name),r)).join("")}</table></div></details>`;
+  }
+  h+=`<p class="note"><b>How to read this.</b> Profit swings a lot by luck, so judge it only after a few hundred bets. <b>CLV</b> (closing line value) is the better early sign: it shows whether the price you got was better than the final price just before tip-off. Beating the closing line regularly is the strongest evidence of a real edge; losing to it means the market knew more than the model.</p>`;
+  h+=calibTable(A.calib_ou,"Calibration: over/under picks","won");
+  h+=calibTable(A.calib_win,"Calibration: predicted winners (backtest)","won");
+  h+=`<p class="note">If the model says 60%, those picks should win about 60% of the time. Green means they won more often than the model said, red means less (overconfident). Bands with under 30 games are mostly luck.</p>`;
+  const B=A.blend||{};
+  if(Object.keys(B).length) h+=`<details><summary>Model vs market mix</summary><div class="card"><table class="sm"><tr><th style="text-align:left">Market</th><th>Model weight</th><th>Results used</th></tr>${MK.filter(k=>B[k]).map(k=>`<tr><td style="text-align:left">${ML[k]}</td><td>${Math.round(B[k].w*100)}%</td><td>${B[k].n} ${B[k].source==="fitted"?"(learned)":"(default until 100)"}</td></tr>`).join("")}</table></div><p class="note">The prediction shown next to a bookmaker line mixes the model with that line. The market already knows about injuries and rest; the mix is tuned to whichever balance would have predicted past results best.</p></details>`;
+  return h;
+}
 function acc(){
   const A=D.accuracy, el=document.getElementById("acc");
   let html=`<p class="note">"Avg miss" is how many points the predicted total was off by, on average. "Bias" above 0 means games scored more than predicted. "O/U right" is how often the side the model favoured against the bookmaker's line won. Around 52.4% is needed just to break even at typical odds.</p>`;
+  html+=profitBlock(A);
   html+=statBlock(A.live,"Live record (real predictions made before each game)",true);
   html+=statBlock(A.backtest,"Backtest (this season, replayed week by week)",false);
   if(A.recent && A.recent.length){

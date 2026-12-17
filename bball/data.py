@@ -107,25 +107,69 @@ def _main_line(values):
     return best
 
 
+def _all_lines(values):
+    lines = {}
+    for v in values:
+        m = re.match(r"\s*(over|under)\s*([0-9]+(?:\.[0-9]+)?)", str(v.get("value", "")), re.I)
+        if not m:
+            continue
+        try:
+            odd = float(v["odd"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if odd <= 1.0:
+            continue
+        lines.setdefault(float(m.group(2)), {})[m.group(1).lower()] = odd
+    return {k: v for k, v in lines.items() if "over" in v and "under" in v}
+
+
 def parse_lines(raw_odds, preferred="Bet365"):
-    """game_id -> {market: {"line": x, "over": odd, "under": odd, "book": name}}"""
+    """game_id -> {market: {...}} using every bookmaker the API returns.
+
+    line      the consensus main line (the one most bookmakers have as their main line)
+    over/under  the BEST price available for each side at that line
+    book_over / book_under  which bookmaker offers that best price
+    fair      chance of Over implied by the bookmakers, margin removed, averaged
+    nbooks    how many bookmakers offer that line
+    """
     out = {}
     for item in raw_odds:
         gid = (item.get("game") or {}).get("id")
         books = item.get("bookmakers") or []
         if not gid or not books:
             continue
-        books = sorted(books, key=lambda b: preferred.lower() not in b.get("name", "").lower())
-        markets = {}
+        per_mk = {}
         for b in books:
+            seen = set()
             for bet in b.get("bets", []):
                 mk = _market_of(bet.get("name", ""))
-                if not mk or mk in markets:
+                if not mk or mk in seen:
                     continue
-                ml = _main_line(bet.get("values", []))
-                if ml:
-                    markets[mk] = {"line": ml[0], "over": ml[1], "under": ml[2],
-                                   "book": b.get("name", "")}
+                lines = _all_lines(bet.get("values", []))
+                if not lines:
+                    continue
+                seen.add(mk)
+                main = min(lines, key=lambda L: abs(lines[L]["over"] - lines[L]["under"]))
+                per_mk.setdefault(mk, []).append((b.get("name", ""), main, lines))
+        markets = {}
+        for mk, entries in per_mk.items():
+            mains = [e[1] for e in entries]
+            counts = {}
+            for L in mains:
+                counts[L] = counts.get(L, 0) + 1
+            med = sorted(mains)[len(mains) // 2]
+            line = max(counts, key=lambda L: (counts[L], -abs(L - med),
+                                              any(preferred.lower() in e[0].lower() and e[1] == L
+                                                  for e in entries)))
+            offers = [(e[0], e[2][line]) for e in entries if line in e[2]]
+            if not offers:
+                continue
+            bo = max(offers, key=lambda o: o[1]["over"])
+            bu = max(offers, key=lambda o: o[1]["under"])
+            fairs = [(1 / o["over"]) / (1 / o["over"] + 1 / o["under"]) for _, o in offers]
+            markets[mk] = {"line": line, "over": round(bo[1]["over"], 3), "under": round(bu[1]["under"], 3),
+                           "book_over": bo[0], "book_under": bu[0], "book": bo[0],
+                           "fair": round(sum(fairs) / len(fairs), 4), "nbooks": len(offers)}
         if markets:
             out[gid] = markets
     return out

@@ -7,7 +7,8 @@ from . import config
 from .api import load_json, save_json
 from .data import MARKETS, actual_market_totals
 from .model import (QuarterModel, adjusted_means, backtest, build_h2h_index,
-                    error_sds, h2h_games, prob_over, win_prob)
+                    build_rest_index, error_sds, h2h_games, is_b2b, prob_over, win_prob)
+from . import value
 
 
 QUARTERS = ("Q1", "Q2", "Q3", "Q4")
@@ -159,7 +160,19 @@ def build(leagues_info, games_by_code, lines_by_code, now=None):
             labels[c] = f'{inf.get("region", "")} {inf.get("name", c)}'.strip()
     all_games = [g for gs in games_by_code.values() for g in gs]
     h2h_idx = build_h2h_index(all_games)
+    rest_idx = build_rest_index(all_games)
     history = load_json("predictions_history.json", {})
+    finished = {str(g["id"]): g for g in all_games if "hq" in g}
+    # blend weights learned from real past predictions (default until 100+ per market)
+    live_prev = []
+    for gid, h in history.items():
+        g = finished.get(gid)
+        if g is not None and h.get("lines"):
+            live_prev.append({"lines": h["lines"], "raw": h.get("raw") or h["means"],
+                              "means": h["means"], "sds": h["sds"], "actual": actual_market_totals(g)})
+    blend_w = value.fit_blend_weights(live_prev)
+    weights = {k: v["w"] for k, v in blend_w.items()}
+    now_iso = now.isoformat()
 
     out_games, out_leagues, bt_records = [], [], []
     horizon = now + timedelta(days=config.DAYS_AHEAD)
@@ -179,8 +192,9 @@ def build(leagues_info, games_by_code, lines_by_code, now=None):
                            for g in gs]
         fin = sorted([g for g in train_games if "hq" in g], key=lambda g: g["date"])
         mtg = config.MIN_TEAM_GAMES_BY_LEAGUE.get(code)
-        model = QuarterModel(fin, now, season, mtg)
-        bt = backtest(games, h2h_idx, season, min_team_games=mtg) if not info.get("cup") else []
+        model = QuarterModel(fin, now, season, mtg, rest_idx)
+        bt = backtest(games, h2h_idx, season, min_team_games=mtg,
+                      rest_index=rest_idx) if not info.get("cup") else []
         sds = error_sds(bt, model)
         for r in bt:
             bt_records.append({"league": code, "means": r["means"], "sds": sds,
@@ -195,6 +209,7 @@ def build(leagues_info, games_by_code, lines_by_code, now=None):
         if model.ok:
             lg["avg_total"] = _r(model.avg.sum() * 2 + model.ot_mean)
             lg["home_edge"] = _r(model.home_edge.sum())
+            lg["b2b"] = _r(model.b2b_own - model.b2b_opp)
         out_leagues.append(lg)
 
         lines = lines_by_code.get(code, {})
@@ -207,17 +222,33 @@ def build(leagues_info, games_by_code, lines_by_code, now=None):
                                   "away": g["away"], "nodata": True})
                 continue
             meet = h2h_games(h2h_idx, g["home_id"], g["away_id"], now)
-            mm = adjusted_means(model, g["home_id"], g["away_id"], meet)
+            hb = is_b2b(rest_idx, g["home_id"], g["date"])
+            ab = is_b2b(rest_idx, g["away_id"], g["date"])
+            mm = adjusted_means(model, g["home_id"], g["away_id"], meet, hb, ab)
             known = model.knows(g["home_id"]) and model.knows(g["away_id"])
+            prev = history.get(str(g["id"]))
+            glines = {k: dict(v) for k, v in lines.get(g["id"], {}).items()}
+            if not glines and prev and prev.get("lines"):
+                glines = prev["lines"]          # keep the last lines we saw
+            opened, alerts = value.track_lines(prev, glines, now_iso)
+            raw = {k: v for k, v in mm.items() if k != "h2h_n"}
+            blended = value.blend_means(raw, glines, weights)
+            sds_c = {k: v for k, v in sds.items() if k != "source"}
+            picks = value.value_picks(blended, sds_c, glines, halves)
+            bets = value.keep_bets(prev, picks, now_iso)
             rec = {
                 "id": g["id"], "league": code, "league_label": labels[code],
                 "date": g["date"].isoformat(),
                 "home": g["home"], "away": g["away"],
                 "known": known, "halves": halves,
-                "means": {k: _r(v) for k, v in mm.items() if k != "h2h_n"},
-                "sds": {k: _r(v) for k, v in sds.items() if k != "source"},
+                "means": {k: _r(v) for k, v in blended.items()},
+                "raw": {k: _r(raw[k]) for k in value.TOTALS if k in raw},
+                "sds": {k: _r(v) for k, v in sds_c.items()},
                 "win_home": _r(100 * win_prob(mm["margin"], sds["margin"])),
-                "lines": lines.get(g["id"], {}),
+                "lines": glines,
+                "picks": picks[:4],
+                "alerts": alerts,
+                "b2b": {"home": hb, "away": ab},
                 "h2h": [_game_brief(x, labels) for x in meet],
                 "h2h_adj_n": mm["h2h_n"],
                 "form_home": _form(fin, g["home_id"], now),
@@ -227,24 +258,44 @@ def build(leagues_info, games_by_code, lines_by_code, now=None):
             out_games.append(rec)
             history[str(g["id"])] = {
                 "league": code, "date": rec["date"], "home": g["home"], "away": g["away"],
-                "means": rec["means"], "sds": rec["sds"], "lines": rec["lines"],
+                "means": rec["means"], "raw": rec["raw"], "sds": rec["sds"],
+                "lines": {k: {x: v[x] for x in ("line", "over", "under", "fair") if x in v}
+                          for k, v in glines.items()},
+                "open": opened, "bets": bets,
                 "halves": halves,
-                "made": now.isoformat(),
+                "made": (prev or {}).get("made", now_iso), "updated": now_iso,
             }
 
     # ---- live tracker: score earlier predictions whose games have finished
-    finished = {str(g["id"]): g for g in all_games if "hq" in g}
-    live = []
+    live, settled = [], []
     for gid, h in history.items():
         g = finished.get(gid)
         if g is None:
             continue
         h["result"] = {"hs": g["h_total"], "as": g["a_total"]}
+        settled.append({**h, "actual": actual_market_totals(g)})
         live.append({"league": h["league"], "means": h["means"], "sds": h["sds"],
                      "lines": h.get("lines") or {}, "actual": actual_market_totals(g),
                      "margin_actual": g["h_total"] - g["a_total"],
                      "halves": h.get("halves", False)})
     # drop very old unfinished entries (postponed/cancelled)
+    bets_all = value.settle(settled)
+    profit = value.summarise(bets_all)
+    # calibration: chance of the side we picked vs how often it won
+    ou_pairs = []
+    for h in settled:
+        for mk in value.TOTALS:
+            ln = (h.get("lines") or {}).get(mk)
+            if not ln or mk not in h["means"] or h["actual"].get(mk) is None or h["actual"][mk] == ln["line"]:
+                continue
+            po = prob_over(h["means"][mk], h["sds"][mk], ln["line"])
+            over = po >= 0.5
+            ou_pairs.append((po if over else 1 - po, int((h["actual"][mk] > ln["line"]) == over)))
+    win_pairs = []
+    for b in bt_records:
+        p = win_prob(b["means"]["margin"], b["sds"]["margin"])
+        fav = p >= 0.5
+        win_pairs.append((p if fav else 1 - p, int((b["margin_actual"] > 0) == fav)))
     cutoff = (now - timedelta(days=30)).isoformat()
     history = {k: v for k, v in history.items() if "result" in v or v["date"] >= cutoff}
     save_json("predictions_history.json", history)
@@ -262,6 +313,13 @@ def build(leagues_info, games_by_code, lines_by_code, now=None):
         if g is not None and g["date"] >= past_from:
             past[gid] = _past_rec(g, h["league"], labels, h["means"], h.get("lines") or {}, "live",
                                   h.get("halves", False), h.get("sds"))
+            bl = [b for b in value.settle([{**h, "actual": actual_market_totals(g)}])]
+            if bl:
+                past[gid]["bets"] = [{"mk": b["mk"], "side": h["bets"][b["mk"]]["side"],
+                                      "line": h["bets"][b["mk"]]["line"], "odd": b["odd"],
+                                      "res": b["res"], "pl": round(b["pl"], 2),
+                                      "clv": None if b["clv_pct"] is None else round(100 * b["clv_pct"], 1)}
+                                     for b in bl]
     past = sorted(past.values(), key=lambda r: r["date"])
 
     recent = sorted([h for h in history.values() if "result" in h],
@@ -285,5 +343,11 @@ def build(leagues_info, games_by_code, lines_by_code, now=None):
             "live_by_league": {c: _stats([r for r in live if r["league"] == c], True)
                                for c in {r["league"] for r in live}},
             "recent": recent,
+            "profit": profit,
+            "calib_ou": value.calibration(ou_pairs),
+            "calib_win": value.calibration(win_pairs),
+            "blend": blend_w,
         },
+        "settings": {"min_ev": config.MIN_EV, "proven_n": config.PROVEN_MIN_BETS,
+                     "blend_default": config.BLEND_WEIGHT},
     }
